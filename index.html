@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Truck Tracking PRO FINAL</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+  <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+
+  <style>
+    body { margin:0; }
+    #map { height:100vh; }
+  </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<script>
+// 🔥 FIREBASE
+const firebaseConfig = {
+  apiKey: "AIzaSyAEu5b_jxhbKeiMHgis213EOjBzsf5iryA",
+  databaseURL: "https://tracking-tm-24b83-default-rtdb.asia-southeast1.firebasedatabase.app"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+// 🗺️ MAP
+const map = L.map('map').setView([-6.45, 107.42], 11);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+// 🚛 DATA
+const truckNames = {
+  tm18:"TM 18", tm17:"TM 17", tm16:"TM 16",
+  tm15:"TM 15", tm06:"TM 06", tm05:"TM 05"
+};
+
+let markers = {}, paths = {}, lastData = {}, lastPos = {}, lastSpeed = {};
+
+// 📏 JARAK
+function getDistance(lat1,lng1,lat2,lng2){
+  const R=6371;
+  const dLat=(lat2-lat1)*Math.PI/180;
+  const dLng=(lng2-lng1)*Math.PI/180;
+  const a=Math.sin(dLat/2)**2+
+    Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*
+    Math.sin(dLng/2)**2;
+  return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+}
+
+// 🔄 ROTASI
+function getRotation(a,b,c,d){
+  return Math.atan2(c-a,d-b)*180/Math.PI;
+}
+
+// 🚛 ICON
+function truckIcon(angle){
+  return L.divIcon({
+    html: `
+      <div style="transform:rotate(${angle}deg)">
+        <img src="https://cdn-icons-png.flaticon.com/512/9236/9236373.png"
+        style="width:26px;filter:drop-shadow(0 0 2px black)"/>
+      </div>
+    `,
+    className:"",
+    iconSize:[26,26],
+    iconAnchor:[13,13]
+  });
+}
+
+// 🎬 ANIMASI HALUS
+function smoothMove(marker,from,to){
+  let step=0;
+  const steps=15;
+
+  function animate(){
+    step++;
+    const lat=from.lat+(to.lat-from.lat)*(step/steps);
+    const lng=from.lng+(to.lng-from.lng)*(step/steps);
+    marker.setLatLng([lat,lng]);
+
+    if(step<steps) requestAnimationFrame(animate);
+  }
+  animate();
+}
+
+// 🔥 REALTIME STABIL
+db.ref("trucks").on("value", snap=>{
+  const data = snap.val();
+  if (!data) return;
+
+  Object.keys(data).forEach(id=>{
+    const t = data[id];
+    if (!t.lat || !t.lng) return;
+
+    const newPos = { lat:t.lat, lng:t.lng };
+
+    // 🚛 INIT
+    if (!markers[id]) {
+      markers[id] = L.marker(newPos, {
+        icon: truckIcon(0)
+      }).addTo(map);
+
+      paths[id] = L.polyline([newPos], { color:"blue" }).addTo(map);
+
+      lastPos[id] = newPos;
+      lastData[id] = {...t};
+      return;
+    }
+
+    // 🛣️ PATH
+    paths[id].addLatLng(newPos);
+    if (paths[id].getLatLngs().length > 50) {
+      paths[id].setLatLngs(paths[id].getLatLngs().slice(-50));
+    }
+
+    // ⚡ SPEED
+    let speed = 0;
+    if (lastData[id]) {
+      const prev = lastData[id];
+      const dist = getDistance(prev.lat, prev.lng, t.lat, t.lng);
+      const time = (t.time - prev.time) / 1000 / 3600;
+      speed = time > 0 ? dist / time : 0;
+
+      if (speed > 120) speed = lastSpeed[id] || 0;
+    }
+
+    lastSpeed[id] = speed;
+
+    // 🚨 STATUS
+    let status = "🟢 Jalan";
+    if (speed < 5) status = "🔴 Berhenti";
+    if (Date.now() - t.time > 60000) status = "⚫ Offline";
+
+    // 🚛 MOVE
+    const old = lastPos[id];
+    const angle = getRotation(old.lat, old.lng, newPos.lat, newPos.lng);
+
+    smoothMove(markers[id], old, newPos);
+    markers[id].setIcon(truckIcon(angle));
+
+    lastPos[id] = newPos;
+
+    // 📦 POPUP
+    markers[id].bindPopup(`
+      <b>${truckNames[id] || id}</b><br>
+      👨 ${t.driver || "-"}<br>
+      ⚡ ${speed.toFixed(1)} km/h<br>
+      ${status}
+    `);
+
+    lastData[id] = {...t};
+  });
+});
+</script>
+
+</body>
+</html>
